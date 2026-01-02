@@ -166,21 +166,19 @@
         nodesMeshMap.set(line, node);
       });
 
-    // Add labels for shallow internal nodes using sprites
-    internals
-      .filter(n => n.depth <= 2)
-      .forEach(node => {
-        // Compute node's bounding box size from boundary vertices
-        const xs = node.boundary.map(v => v.x);
-        const ys = node.boundary.map(v => v.y);
-        const nodeWidth = Math.max(...xs) - Math.min(...xs);
-        const nodeHeight = Math.max(...ys) - Math.min(...ys);
-        const nodeSize = Math.min(nodeWidth, nodeHeight);
+    // Add labels for ALL internal nodes (anything with children)
+    internals.forEach(node => {
+      // Compute node's bounding box size from boundary vertices
+      const xs = node.boundary.map(v => v.x);
+      const ys = node.boundary.map(v => v.y);
+      const nodeWidth = Math.max(...xs) - Math.min(...xs);
+      const nodeHeight = Math.max(...ys) - Math.min(...ys);
+      const nodeSize = Math.min(nodeWidth, nodeHeight);
 
-        const label = createTextSprite(node.name, node.depth, nodeSize);
-        label.position.set(node.center.x, node.center.y, 5);
-        scene.add(label);
-      });
+      const label = createTextSprite(node.name, node.depth, nodeSize);
+      label.position.set(node.center.x, node.center.y, 5);
+      scene.add(label);
+    });
 
     // Add labels for leaf nodes (files, functions, etc.)
     leaves.forEach(node => {
