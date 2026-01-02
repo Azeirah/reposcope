@@ -1,3 +1,11 @@
+// Recent folder type matching the Rust backend
+export interface RecentFolder {
+  id: number;
+  path: string;
+  name: string;
+  last_opened: number;
+}
+
 // Tree node types matching the Rust backend
 
 export type NodeKind =
