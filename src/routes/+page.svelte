@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
-  import GosperMap from '$lib/GosperMap.svelte';
+  import GosperMapGL from '$lib/GosperMapGL.svelte';
   import { computeLayout } from '$lib/layout';
   import type { TreeNode, LayoutNode } from '$lib/types';
 
@@ -125,7 +125,7 @@
 
   <div class="visualization-container" use:handleResize>
     {#if layoutData}
-      <GosperMap layout={layoutData} width={containerWidth} height={containerHeight} />
+      <GosperMapGL layout={layoutData} width={containerWidth} height={containerHeight} />
     {:else if loading}
       <div class="loading">
         <div class="spinner"></div>
