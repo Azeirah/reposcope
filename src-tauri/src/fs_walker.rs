@@ -243,15 +243,183 @@ fn detect_language(extension: &str) -> Option<String> {
     }
 }
 
+/// Build a tree from a list of entries (path, is_dir, size).
+/// Separated from walk_directory to allow testing without filesystem access.
+pub fn build_tree_from_entries(
+    root_path_str: String,
+    root_name: String,
+    entries: Vec<(String, bool, u64)>,
+) -> Result<TreeNode, String> {
+    let mut nodes: HashMap<String, TreeNode> = HashMap::new();
+
+    // Create root node
+    let root_node = TreeNode::new(root_path_str.clone(), root_name, NodeKind::Repository)
+        .with_metadata(NodeMetadata {
+            path: Some(root_path_str.clone()),
+            ..Default::default()
+        });
+    nodes.insert(root_path_str.clone(), root_node);
+
+    // Sort entries by path length then alphabetically
+    let mut sorted_entries = entries;
+    sorted_entries.sort_by(|a, b| {
+        let depth_a = a.0.matches('/').count();
+        let depth_b = b.0.matches('/').count();
+        depth_a.cmp(&depth_b).then_with(|| a.0.cmp(&b.0))
+    });
+
+    // Create nodes for all entries, ensuring intermediate directories exist
+    for (path_str, is_dir, size) in &sorted_entries {
+        let path = Path::new(path_str);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+
+        let extension = if *is_dir {
+            None
+        } else {
+            path.extension().and_then(|e| e.to_str()).map(String::from)
+        };
+
+        let kind = if *is_dir {
+            NodeKind::Directory
+        } else {
+            NodeKind::File
+        };
+
+        let language = extension.as_ref().and_then(|ext| detect_language(ext));
+
+        let node = TreeNode::new(path_str.clone(), name, kind)
+            .with_size(*size)
+            .with_metadata(NodeMetadata {
+                path: Some(path_str.clone()),
+                extension,
+                language,
+                ..Default::default()
+            });
+
+        nodes.insert(path_str.clone(), node);
+
+        // Ensure all ancestor directories exist
+        let mut ancestor = path.parent();
+        while let Some(ancestor_path) = ancestor {
+            let ancestor_str = ancestor_path.to_str().unwrap_or("").to_string();
+
+            if ancestor_str == root_path_str
+                || ancestor_str.is_empty()
+                || !ancestor_str.starts_with(&root_path_str)
+            {
+                break;
+            }
+
+            if !nodes.contains_key(&ancestor_str) {
+                let dir_name = ancestor_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                let dir_node = TreeNode::new(ancestor_str.clone(), dir_name, NodeKind::Directory)
+                    .with_metadata(NodeMetadata {
+                        path: Some(ancestor_str.clone()),
+                        ..Default::default()
+                    });
+
+                nodes.insert(ancestor_str, dir_node);
+            }
+
+            ancestor = ancestor_path.parent();
+        }
+    }
+
+    // Build parent-child relationships (deepest first)
+    let mut paths: Vec<String> = nodes.keys().cloned().collect();
+    paths.sort_by(|a, b| {
+        let depth_a = a.matches('/').count();
+        let depth_b = b.matches('/').count();
+        depth_b.cmp(&depth_a)
+    });
+
+    for path_str in paths {
+        if path_str == root_path_str {
+            continue;
+        }
+
+        let path = Path::new(&path_str);
+        if let Some(parent_path) = path.parent() {
+            let parent_str = parent_path.to_str().unwrap_or("").to_string();
+
+            if let Some(node) = nodes.remove(&path_str) {
+                if let Some(parent) = nodes.get_mut(&parent_str) {
+                    parent.children.push(node);
+                } else {
+                    nodes.insert(path_str, node);
+                }
+            }
+        }
+    }
+
+    // Sort children
+    fn sort_children(node: &mut TreeNode) {
+        node.children.sort_by(|a, b| {
+            match (&a.kind, &b.kind) {
+                (NodeKind::Directory, NodeKind::File) => std::cmp::Ordering::Less,
+                (NodeKind::File, NodeKind::Directory) => std::cmp::Ordering::Greater,
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            }
+        });
+        for child in &mut node.children {
+            sort_children(child);
+        }
+    }
+
+    let mut root = nodes
+        .remove(&root_path_str)
+        .ok_or("Failed to build tree")?;
+    sort_children(&mut root);
+
+    Ok(root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
 
     #[test]
     fn test_detect_language() {
         assert_eq!(detect_language("rs"), Some("rust".to_string()));
         assert_eq!(detect_language("ts"), Some("typescript".to_string()));
         assert_eq!(detect_language("unknown"), None);
+    }
+
+    #[test]
+    fn test_intermediate_directories_created() {
+        let entries = vec![
+            ("/repo/a/b/c/file.rs".to_string(), false, 100),
+        ];
+
+        let tree = build_tree_from_entries(
+            "/repo".to_string(),
+            "repo".to_string(),
+            entries,
+        ).unwrap();
+
+        fn collect_names(node: &TreeNode) -> Vec<String> {
+            let mut names = vec![node.name.clone()];
+            for child in &node.children {
+                names.extend(collect_names(child));
+            }
+            names
+        }
+
+        let names = collect_names(&tree);
+
+        assert!(names.contains(&"a".to_string()));
+        assert!(names.contains(&"b".to_string()));
+        assert!(names.contains(&"c".to_string()));
+        assert!(names.contains(&"file.rs".to_string()));
+        assert_eq!(tree.depth(), 4);
     }
 }
