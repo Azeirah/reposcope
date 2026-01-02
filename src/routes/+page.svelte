@@ -6,11 +6,11 @@
   import type { TreeNode, LayoutNode } from '$lib/types';
 
   let repoPath = $state('');
-  let includeAst = $state(false);
   let loading = $state(false);
   let error = $state('');
   let treeData: TreeNode | null = $state(null);
   let layoutData: LayoutNode | null = $state(null);
+  let stats = $state({ leaves: 0, depth: 0 });
 
   // Viewport dimensions
   let containerWidth = $state(800);
@@ -25,7 +25,19 @@
 
     if (selected) {
       repoPath = selected as string;
+      // Auto-scan when folder is selected
+      await scanRepository();
     }
+  }
+
+  function countLeaves(node: TreeNode): number {
+    if (node.children.length === 0) return 1;
+    return node.children.reduce((sum, c) => sum + countLeaves(c), 0);
+  }
+
+  function getDepth(node: TreeNode): number {
+    if (node.children.length === 0) return 0;
+    return 1 + Math.max(...node.children.map(getDepth));
   }
 
   async function scanRepository() {
@@ -42,10 +54,11 @@
     try {
       const result = await invoke<TreeNode>('scan_repository', {
         path: repoPath,
-        includeAst,
+        includeAst: true, // Always include AST parsing
       });
 
       treeData = result;
+      stats = { leaves: countLeaves(result), depth: getDepth(result) };
 
       // Compute layout
       layoutData = computeLayout(result, containerWidth, containerHeight);
@@ -92,17 +105,18 @@
         bind:value={repoPath}
         readonly
       />
-      <button onclick={selectFolder}>Browse</button>
+      <button onclick={selectFolder} disabled={loading}>
+        {loading ? 'Scanning...' : 'Browse'}
+      </button>
     </div>
 
-    <label class="checkbox-label">
-      <input type="checkbox" bind:checked={includeAst} />
-      Include AST parsing
-    </label>
-
-    <button class="scan-button" onclick={scanRepository} disabled={loading || !repoPath}>
-      {loading ? 'Scanning...' : 'Scan Repository'}
-    </button>
+    {#if layoutData}
+      <div class="stats">
+        <span>{stats.leaves} files</span>
+        <span class="separator">|</span>
+        <span>depth {stats.depth}</span>
+      </div>
+    {/if}
   </div>
 
   {#if error}
@@ -119,7 +133,7 @@
       </div>
     {:else}
       <div class="placeholder">
-        <p>Select a repository folder and click "Scan Repository" to visualize its structure.</p>
+        <p>Select a repository folder to visualize its structure.</p>
         <p class="hint">The visualization shows files and folders as nested regions using a Gosper curve layout.</p>
       </div>
     {/if}
@@ -143,21 +157,21 @@
   }
 
   .header {
-    padding: 16px 24px;
+    padding: 12px 24px;
     background: #1e293b;
     border-bottom: 1px solid #334155;
   }
 
   .header h1 {
     margin: 0;
-    font-size: 24px;
+    font-size: 20px;
     font-weight: 700;
     color: #f1f5f9;
   }
 
   .subtitle {
-    margin: 4px 0 0 0;
-    font-size: 14px;
+    margin: 2px 0 0 0;
+    font-size: 12px;
     color: #94a3b8;
   }
 
@@ -165,7 +179,7 @@
     display: flex;
     align-items: center;
     gap: 16px;
-    padding: 12px 24px;
+    padding: 10px 24px;
     background: #1e293b;
     border-bottom: 1px solid #334155;
     flex-wrap: wrap;
@@ -193,37 +207,6 @@
   }
 
   .path-selector button {
-    padding: 8px 16px;
-    background: #334155;
-    border: none;
-    border-radius: 6px;
-    color: #e2e8f0;
-    font-size: 14px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .path-selector button:hover {
-    background: #475569;
-  }
-
-  .checkbox-label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 14px;
-    color: #94a3b8;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .checkbox-label input {
-    width: 16px;
-    height: 16px;
-    accent-color: #3b82f6;
-  }
-
-  .scan-button {
     padding: 8px 20px;
     background: #3b82f6;
     border: none;
@@ -235,13 +218,25 @@
     white-space: nowrap;
   }
 
-  .scan-button:hover:not(:disabled) {
+  .path-selector button:hover:not(:disabled) {
     background: #2563eb;
   }
 
-  .scan-button:disabled {
+  .path-selector button:disabled {
     background: #475569;
     cursor: not-allowed;
+  }
+
+  .stats {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #94a3b8;
+  }
+
+  .stats .separator {
+    color: #475569;
   }
 
   .error {

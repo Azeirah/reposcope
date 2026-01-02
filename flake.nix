@@ -41,6 +41,10 @@
             gdk-pixbuf
             libayatana-appindicator
             librsvg
+
+            # GTK file chooser dependencies
+            gsettings-desktop-schemas
+            dconf
           ];
 
           shellHook = ''
@@ -49,6 +53,10 @@
               pkgs.gtk3
               pkgs.libsoup_3
             ]}:$LD_LIBRARY_PATH"
+
+            # GTK file chooser schema path
+            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
+            export GIO_EXTRA_MODULES="${pkgs.dconf.lib}/lib/gio/modules"
           '';
         };
       });

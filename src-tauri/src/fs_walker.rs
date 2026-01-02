@@ -12,6 +12,8 @@ pub fn walk_directory(root_path: &Path) -> Result<TreeNode, String> {
         .to_string();
 
     let root_path_str = root_path
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize path: {}", e))?
         .to_str()
         .ok_or("Invalid root path")?
         .to_string();
@@ -22,6 +24,10 @@ pub fn walk_directory(root_path: &Path) -> Result<TreeNode, String> {
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .filter_entry(|entry| {
+            // Skip .git directories
+            entry.file_name() != ".git"
+        })
         .build();
 
     // Collect all entries first
@@ -29,16 +35,23 @@ pub fn walk_directory(root_path: &Path) -> Result<TreeNode, String> {
 
     for entry in walker.flatten() {
         let path = entry.path();
-        if path == root_path {
+
+        // Canonicalize to ensure consistent path comparison
+        let canonical = match path.canonicalize() {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+
+        if canonical.to_str() == Some(&root_path_str) {
             continue;
         }
 
-        let path_str = path.to_str().unwrap_or("").to_string();
-        let is_dir = path.is_dir();
+        let path_str = canonical.to_str().unwrap_or("").to_string();
+        let is_dir = canonical.is_dir();
         let size = if is_dir {
             0
         } else {
-            std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+            std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0)
         };
 
         entries.push((path_str, is_dir, size));
@@ -59,11 +72,15 @@ pub fn walk_directory(root_path: &Path) -> Result<TreeNode, String> {
     });
     nodes.insert(root_path_str.clone(), root_node);
 
-    // Sort entries by path to ensure parents are processed before children
+    // Sort entries by path length then alphabetically to ensure parents are processed before children
     let mut sorted_entries = entries;
-    sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    sorted_entries.sort_by(|a, b| {
+        let depth_a = a.0.matches('/').count();
+        let depth_b = b.0.matches('/').count();
+        depth_a.cmp(&depth_b).then_with(|| a.0.cmp(&b.0))
+    });
 
-    // Create nodes for all entries
+    // Create nodes for all entries, ensuring intermediate directories exist
     for (path_str, is_dir, size) in &sorted_entries {
         let path = Path::new(path_str);
         let name = path
@@ -96,19 +113,62 @@ pub fn walk_directory(root_path: &Path) -> Result<TreeNode, String> {
             });
 
         nodes.insert(path_str.clone(), node);
+
+        // Ensure all ancestor directories exist
+        let mut ancestor = path.parent();
+        while let Some(ancestor_path) = ancestor {
+            let ancestor_str = ancestor_path.to_str().unwrap_or("").to_string();
+
+            // Stop if we've reached the root or beyond
+            if ancestor_str == root_path_str || ancestor_str.is_empty() || !ancestor_str.starts_with(&root_path_str) {
+                break;
+            }
+
+            // Create directory node if it doesn't exist
+            if !nodes.contains_key(&ancestor_str) {
+                let dir_name = ancestor_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                let dir_node = TreeNode::new(ancestor_str.clone(), dir_name, NodeKind::Directory)
+                    .with_metadata(NodeMetadata {
+                        path: Some(ancestor_str.clone()),
+                        ..Default::default()
+                    });
+
+                nodes.insert(ancestor_str, dir_node);
+            }
+
+            ancestor = ancestor_path.parent();
+        }
     }
 
     // Build parent-child relationships
-    for (path_str, _, _) in &sorted_entries {
-        let path = Path::new(path_str);
+    // We need to iterate in reverse depth order so children are attached before their parents are moved
+    let mut paths: Vec<String> = nodes.keys().cloned().collect();
+    paths.sort_by(|a, b| {
+        let depth_a = a.matches('/').count();
+        let depth_b = b.matches('/').count();
+        depth_b.cmp(&depth_a) // Deepest first
+    });
+
+    for path_str in paths {
+        if path_str == root_path_str {
+            continue;
+        }
+
+        let path = Path::new(&path_str);
         if let Some(parent_path) = path.parent() {
             let parent_str = parent_path.to_str().unwrap_or("").to_string();
-            if let Some(node) = nodes.remove(path_str) {
+
+            if let Some(node) = nodes.remove(&path_str) {
                 if let Some(parent) = nodes.get_mut(&parent_str) {
                     parent.children.push(node);
                 } else {
-                    // Parent doesn't exist, put node back
-                    nodes.insert(path_str.clone(), node);
+                    // This shouldn't happen now that we create intermediate directories
+                    nodes.insert(path_str, node);
                 }
             }
         }

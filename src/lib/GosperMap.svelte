@@ -2,187 +2,229 @@
   import { onMount } from 'svelte';
   import * as d3 from 'd3';
   import type { LayoutNode, Point } from './types';
-  import { getMaxDepth, getNodesAtDepth, getAncestors } from './layout';
+  import { getMaxDepth, getNodesByDepth, getAncestors } from './layout';
 
-  // Props
   export let layout: LayoutNode | null = null;
   export let width = 800;
   export let height = 600;
 
-  // State
   let svgElement: SVGSVGElement;
-  let currentDepth = 0;
-  let maxDepth = 0;
   let hoveredNode: LayoutNode | null = null;
   let selectedNode: LayoutNode | null = null;
+  let maxDepth = 0;
 
-  // D3 zoom behavior
+  // D3 zoom
   let zoomTransform = d3.zoomIdentity;
 
-  // Color scale based on node kind
+  // Color palette for leaves by node type - higher contrast colors
   const kindColors: Record<string, string> = {
-    repository: '#6366f1',
-    directory: '#8b5cf6',
-    file: '#a78bfa',
-    module: '#c084fc',
-    class: '#e879f9',
-    struct: '#f472b6',
-    enum: '#fb7185',
-    interface: '#f87171',
-    function: '#fb923c',
-    method: '#fbbf24',
-    constant: '#a3e635',
-    variable: '#4ade80',
-    import: '#2dd4bf',
+    repository: '#60a5fa', // blue-400
+    directory: '#a78bfa',  // violet-400
+    file: '#4ade80',       // green-400
+    module: '#fbbf24',     // amber-400
+    class: '#f472b6',      // pink-400
+    struct: '#fb7185',     // rose-400
+    enum: '#f87171',       // red-400
+    interface: '#fb923c',  // orange-400
+    function: '#facc15',   // yellow-400
+    method: '#a3e635',     // lime-400
+    constant: '#2dd4bf',   // teal-400
+    variable: '#22d3ee',   // cyan-400
+    import: '#818cf8',     // indigo-400
   };
 
   function getNodeColor(node: LayoutNode): string {
     const kind = typeof node.kind === 'string' ? node.kind : 'other';
-    return kindColors[kind] || '#94a3b8';
+    return kindColors[kind] || '#94a3b8'; // slate-400 as fallback
   }
 
-  // Depth-based color scheme (for boundaries)
-  const depthColors = d3.scaleOrdinal(d3.schemeTableau10);
+  // Boundary stroke width based on depth (thicker = higher level/shallower)
+  function getStrokeWidth(depth: number): number {
+    return Math.max(1.5, (maxDepth - depth + 1) * 2);
+  }
+
+  // Boundary colors - distinct colors per depth level
+  const boundaryColors = [
+    '#f97316', // orange-500 (depth 0 - root)
+    '#eab308', // yellow-500
+    '#22c55e', // green-500
+    '#06b6d4', // cyan-500
+    '#3b82f6', // blue-500
+    '#8b5cf6', // violet-500
+    '#ec4899', // pink-500
+    '#ef4444', // red-500
+  ];
+
+  function getBoundaryColor(depth: number): string {
+    return boundaryColors[depth % boundaryColors.length];
+  }
 
   function pathFromPoints(points: Point[]): string {
-    if (points.length === 0) return '';
+    if (points.length < 3) return '';
     return `M ${points.map((p) => `${p.x},${p.y}`).join(' L ')} Z`;
   }
 
   $: if (layout) {
     maxDepth = getMaxDepth(layout);
-    currentDepth = Math.min(currentDepth, maxDepth);
   }
 
-  $: visibleNodes = layout ? getNodesAtDepth(layout, currentDepth) : [];
+  // Get all nodes grouped by depth for layered rendering
+  $: nodesByDepth = layout ? getNodesByDepth(layout) : new Map();
+
+  // Render order: deepest first (so higher-level boundaries draw on top)
+  $: depthLevels = Array.from(nodesByDepth.keys()).sort((a, b) => b - a);
 
   $: breadcrumbs = selectedNode && layout ? getAncestors(layout, selectedNode.id) : [];
 
   onMount(() => {
     const svg = d3.select(svgElement);
 
-    // Set up zoom
     const zoom = d3
       .zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.1, 10])
+      .scaleExtent([0.1, 50])
       .on('zoom', (event) => {
         zoomTransform = event.transform;
       });
 
     svg.call(zoom);
 
-    // Double click to reset zoom
     svg.on('dblclick.zoom', () => {
       svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
     });
   });
 
-  function handleNodeClick(node: LayoutNode) {
-    selectedNode = node;
-    if (node.children.length > 0) {
-      // Navigate into the node
-      currentDepth = node.depth + 1;
-    }
+  function handleNodeClick(node: LayoutNode, event: MouseEvent) {
+    event.stopPropagation();
+    selectedNode = selectedNode?.id === node.id ? null : node;
   }
 
   function handleBreadcrumbClick(node: LayoutNode) {
     selectedNode = node;
-    currentDepth = node.depth;
-  }
-
-  function navigateUp() {
-    if (currentDepth > 0) {
-      currentDepth--;
-      selectedNode = null;
-    }
-  }
-
-  function navigateDown() {
-    if (currentDepth < maxDepth) {
-      currentDepth++;
-      selectedNode = null;
-    }
   }
 </script>
 
 <div class="gosper-map-container">
-  <!-- Controls -->
-  <div class="controls">
-    <div class="depth-controls">
-      <button on:click={navigateUp} disabled={currentDepth === 0}>
-        ← Up
-      </button>
-      <span class="depth-indicator">
-        Depth: {currentDepth} / {maxDepth}
-      </span>
-      <button on:click={navigateDown} disabled={currentDepth >= maxDepth}>
-        Down →
-      </button>
+  <!-- Breadcrumbs -->
+  {#if breadcrumbs.length > 0}
+    <div class="breadcrumbs">
+      {#each breadcrumbs as crumb, i}
+        <button
+          class="breadcrumb"
+          class:active={crumb.id === selectedNode?.id}
+          on:click={() => handleBreadcrumbClick(crumb)}
+        >
+          {crumb.name}
+        </button>
+        {#if i < breadcrumbs.length - 1}
+          <span class="breadcrumb-sep">/</span>
+        {/if}
+      {/each}
     </div>
+  {/if}
 
-    <!-- Breadcrumbs -->
-    {#if breadcrumbs.length > 0}
-      <div class="breadcrumbs">
-        {#each breadcrumbs as crumb, i}
-          <button
-            class="breadcrumb"
-            class:active={crumb.id === selectedNode?.id}
-            on:click={() => handleBreadcrumbClick(crumb)}
-          >
-            {crumb.name}
-          </button>
-          {#if i < breadcrumbs.length - 1}
-            <span class="breadcrumb-separator">/</span>
+  <!-- SVG -->
+  <svg bind:this={svgElement} {width} {height} class="gosper-svg">
+    <g transform="translate({zoomTransform.x}, {zoomTransform.y}) scale({zoomTransform.k})">
+      <!--
+        Render from deepest to shallowest.
+        1. First pass: render all LEAF nodes as filled hexagons
+        2. Second pass: render all INTERNAL node boundaries (no fill)
+      -->
+
+      <!-- Pass 1: Leaf nodes (filled regions) -->
+      {#each depthLevels as depth}
+        {#each nodesByDepth.get(depth) || [] as node (node.id)}
+          {@const isLeaf = node.children.length === 0}
+          {#if isLeaf}
+            {@const isHovered = hoveredNode?.id === node.id}
+            {@const isSelected = selectedNode?.id === node.id}
+            <g
+              class="region leaf"
+              class:hovered={isHovered}
+              class:selected={isSelected}
+              on:mouseenter={() => (hoveredNode = node)}
+              on:mouseleave={() => (hoveredNode = null)}
+              on:click={(e) => handleNodeClick(node, e)}
+              role="button"
+              tabindex="0"
+              on:keydown={(e) => e.key === 'Enter' && handleNodeClick(node, e as unknown as MouseEvent)}
+            >
+              <path
+                d={pathFromPoints(node.boundary)}
+                fill={getNodeColor(node)}
+                fill-opacity={isHovered || isSelected ? 1 : 0.85}
+                stroke={isSelected ? '#fbbf24' : '#1e293b'}
+                stroke-width={isSelected ? 2 : 0.5}
+              />
+              <!-- Label for leaves -->
+              {#if node.boundary.length > 0 && node.cells.length >= 1}
+                <text
+                  x={node.center.x}
+                  y={node.center.y}
+                  text-anchor="middle"
+                  dominant-baseline="middle"
+                  class="region-label leaf-label"
+                  font-size={Math.max(5, Math.min(11, Math.sqrt(node.cells.length) * 2))}
+                  fill="#1e293b"
+                  font-weight="500"
+                >
+                  {node.name.length > 15 ? node.name.slice(0, 12) + '...' : node.name}
+                </text>
+              {/if}
+            </g>
           {/if}
         {/each}
-      </div>
-    {/if}
-  </div>
+      {/each}
 
-  <!-- SVG Visualization -->
-  <svg
-    bind:this={svgElement}
-    {width}
-    {height}
-    class="gosper-svg"
-  >
-    <g transform="translate({zoomTransform.x}, {zoomTransform.y}) scale({zoomTransform.k})">
-      <!-- Render regions for visible nodes -->
-      {#each visibleNodes as node (node.id)}
-        <g
-          class="region"
-          class:hovered={hoveredNode?.id === node.id}
-          class:selected={selectedNode?.id === node.id}
-          on:mouseenter={() => (hoveredNode = node)}
-          on:mouseleave={() => (hoveredNode = null)}
-          on:click={() => handleNodeClick(node)}
-          role="button"
-          tabindex="0"
-          on:keydown={(e) => e.key === 'Enter' && handleNodeClick(node)}
-        >
-          <!-- Region fill -->
-          <path
-            d={pathFromPoints(node.boundary)}
-            fill={getNodeColor(node)}
-            fill-opacity="0.7"
-            stroke={depthColors(String(node.depth))}
-            stroke-width="2"
-          />
-
-          <!-- Label -->
-          {#if node.boundary.length > 0}
-            <text
-              x={node.center.x}
-              y={node.center.y}
-              text-anchor="middle"
-              dominant-baseline="middle"
-              class="region-label"
-              font-size={Math.max(8, Math.min(14, Math.sqrt(node.cells.length) * 2))}
+      <!-- Pass 2: Internal node boundaries (stroke only, no fill) -->
+      {#each depthLevels as depth}
+        {#each nodesByDepth.get(depth) || [] as node (node.id)}
+          {@const isLeaf = node.children.length === 0}
+          {#if !isLeaf}
+            {@const isHovered = hoveredNode?.id === node.id}
+            {@const isSelected = selectedNode?.id === node.id}
+            {@const isAncestorOfSelected = selectedNode && breadcrumbs.some(b => b.id === node.id)}
+            <g
+              class="region internal"
+              class:hovered={isHovered}
+              class:selected={isSelected}
+              on:mouseenter={() => (hoveredNode = node)}
+              on:mouseleave={() => (hoveredNode = null)}
+              on:click={(e) => handleNodeClick(node, e)}
+              role="button"
+              tabindex="0"
+              on:keydown={(e) => e.key === 'Enter' && handleNodeClick(node, e as unknown as MouseEvent)}
             >
-              {node.name.length > 15 ? node.name.slice(0, 12) + '...' : node.name}
-            </text>
+              <!-- Internal node: boundary stroke ONLY (transparent fill) -->
+              <path
+                d={pathFromPoints(node.boundary)}
+                fill="none"
+                stroke={isSelected ? '#fbbf24' : isAncestorOfSelected ? '#fcd34d' : getBoundaryColor(depth)}
+                stroke-width={getStrokeWidth(depth)}
+                stroke-opacity={isHovered || isSelected || isAncestorOfSelected ? 1 : 0.8}
+                stroke-linejoin="round"
+              />
+              <!-- Label for shallow internal nodes -->
+              {#if depth <= 2 && node.boundary.length > 0}
+                <text
+                  x={node.center.x}
+                  y={node.center.y}
+                  text-anchor="middle"
+                  dominant-baseline="middle"
+                  class="region-label"
+                  font-size={Math.max(10, 18 - depth * 3)}
+                  fill="#f1f5f9"
+                  font-weight="700"
+                  stroke="#0f172a"
+                  stroke-width="3"
+                  paint-order="stroke"
+                >
+                  {node.name.length > 20 ? node.name.slice(0, 17) + '...' : node.name}
+                </text>
+              {/if}
+            </g>
           {/if}
-        </g>
+        {/each}
       {/each}
     </g>
   </svg>
@@ -196,8 +238,11 @@
         <dt>Type</dt>
         <dd>{typeof displayNode?.kind === 'string' ? displayNode.kind : 'other'}</dd>
 
+        <dt>Depth</dt>
+        <dd>{displayNode?.depth}</dd>
+
         <dt>Size</dt>
-        <dd>{displayNode?.size.toLocaleString()} bytes</dd>
+        <dd>{displayNode?.size.toLocaleString()}</dd>
 
         <dt>Cells</dt>
         <dd>{displayNode?.cells.length}</dd>
@@ -212,7 +257,7 @@
           <dd>{displayNode.metadata.language}</dd>
         {/if}
 
-        {#if displayNode?.children.length}
+        {#if displayNode && displayNode.children.length > 0}
           <dt>Children</dt>
           <dd>{displayNode.children.length}</dd>
         {/if}
@@ -220,17 +265,18 @@
     </div>
   {/if}
 
-  <!-- Legend -->
-  <div class="legend">
-    <h4>Node Types</h4>
-    <div class="legend-items">
-      {#each Object.entries(kindColors) as [kind, color]}
-        <div class="legend-item">
-          <span class="color-swatch" style="background: {color}"></span>
-          <span>{kind}</span>
-        </div>
-      {/each}
-    </div>
+  <!-- Depth legend -->
+  <div class="depth-legend">
+    <span class="legend-title">Depth</span>
+    {#each Array.from({ length: Math.min(maxDepth + 1, 8) }, (_, i) => i) as d}
+      <div class="depth-item">
+        <span
+          class="depth-color"
+          style="background: {getBoundaryColor(d)}; height: {getStrokeWidth(d)}px"
+        ></span>
+        <span class="depth-num">{d}</span>
+      </div>
+    {/each}
   </div>
 </div>
 
@@ -244,57 +290,19 @@
     font-family: system-ui, -apple-system, sans-serif;
   }
 
-  .controls {
+  .breadcrumbs {
     position: absolute;
     top: 10px;
     left: 10px;
     z-index: 10;
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .depth-controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    background: rgba(30, 41, 59, 0.9);
-    padding: 8px 12px;
-    border-radius: 8px;
-  }
-
-  .depth-controls button {
-    background: #3b82f6;
-    color: white;
-    border: none;
-    padding: 6px 12px;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 14px;
-  }
-
-  .depth-controls button:disabled {
-    background: #475569;
-    cursor: not-allowed;
-  }
-
-  .depth-controls button:hover:not(:disabled) {
-    background: #2563eb;
-  }
-
-  .depth-indicator {
-    font-size: 14px;
-    font-weight: 500;
-  }
-
-  .breadcrumbs {
-    display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 4px;
-    background: rgba(30, 41, 59, 0.9);
+    background: rgba(30, 41, 59, 0.95);
     padding: 8px 12px;
     border-radius: 8px;
+    max-width: 60%;
   }
 
   .breadcrumb {
@@ -313,11 +321,11 @@
   }
 
   .breadcrumb.active {
-    color: #3b82f6;
+    color: #fbbf24;
     font-weight: 600;
   }
 
-  .breadcrumb-separator {
+  .breadcrumb-sep {
     color: #475569;
   }
 
@@ -332,24 +340,18 @@
 
   .region {
     cursor: pointer;
-    transition: opacity 0.15s;
   }
 
-  .region:hover path {
-    fill-opacity: 0.9;
-    stroke-width: 3;
-  }
-
-  .region.selected path {
-    stroke: #fbbf24;
-    stroke-width: 4;
+  .region.hovered path {
+    filter: brightness(1.15);
   }
 
   .region-label {
-    fill: #0f172a;
-    font-weight: 600;
     pointer-events: none;
-    text-shadow: 0 1px 2px rgba(255, 255, 255, 0.5);
+  }
+
+  .leaf-label {
+    text-shadow: 0 1px 2px rgba(255, 255, 255, 0.3);
   }
 
   .info-panel {
@@ -359,14 +361,14 @@
     background: rgba(30, 41, 59, 0.95);
     padding: 16px;
     border-radius: 8px;
-    min-width: 200px;
-    max-width: 300px;
+    min-width: 180px;
+    max-width: 280px;
     z-index: 10;
   }
 
   .info-panel h3 {
     margin: 0 0 12px 0;
-    font-size: 16px;
+    font-size: 15px;
     word-break: break-all;
   }
 
@@ -375,7 +377,7 @@
     display: grid;
     grid-template-columns: auto 1fr;
     gap: 4px 12px;
-    font-size: 13px;
+    font-size: 12px;
   }
 
   .info-panel dt {
@@ -389,43 +391,42 @@
 
   .info-panel .path {
     font-family: monospace;
-    font-size: 11px;
+    font-size: 10px;
   }
 
-  .legend {
+  .depth-legend {
     position: absolute;
     bottom: 10px;
     left: 10px;
     background: rgba(30, 41, 59, 0.9);
-    padding: 12px;
+    padding: 10px;
     border-radius: 8px;
     z-index: 10;
-    max-height: 200px;
-    overflow-y: auto;
-  }
-
-  .legend h4 {
-    margin: 0 0 8px 0;
-    font-size: 12px;
-    color: #94a3b8;
-  }
-
-  .legend-items {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 12px;
-  }
-
-  .legend-item {
     display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 11px;
+    gap: 8px;
   }
 
-  .color-swatch {
-    width: 12px;
-    height: 12px;
+  .legend-title {
+    font-size: 11px;
+    color: #94a3b8;
+    margin-right: 4px;
+  }
+
+  .depth-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .depth-color {
+    width: 20px;
     border-radius: 2px;
+  }
+
+  .depth-num {
+    font-size: 10px;
+    color: #64748b;
   }
 </style>
